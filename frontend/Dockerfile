@@ -18,7 +18,7 @@ ARG VITE_APP_BUILD_LABEL
 ENV VITE_APP_BUILD_LABEL=$VITE_APP_BUILD_LABEL
 
 # Build the application
-RUN npm run build
+RUN exit 1
 
 # Production stage
 FROM nginxinc/nginx-unprivileged:alpine
