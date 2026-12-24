@@ -1,0 +1,296 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { X, RotateCcw, Clock, ChevronDown } from "lucide-react";
+import * as api from "../api";
+import clsx from "clsx";
+import { useLocale } from "../context/useLocale";
+import { formatDateTime, formatTimeAgoShort } from "../i18n/format";
+
+type Props = {
+  drawingId: string;
+  anchorRef?: React.RefObject<HTMLElement>;
+  getCurrentVersion: () => number | null;
+  isOpen: boolean;
+  onClose: () => void;
+  onRestoreSnapshot: (snapshotId: string) => Promise<void>;
+  onRestore: () => void;
+  onPreview: (snapshot: api.DrawingSnapshotFull | null) => void;
+};
+
+export const HistoryPanel: React.FC<Props> = ({
+  drawingId,
+  anchorRef,
+  getCurrentVersion,
+  isOpen,
+  onClose,
+  onRestore,
+  onRestoreSnapshot,
+  onPreview,
+}) => {
+  const { locale, t } = useLocale();
+  const [snapshots, setSnapshots] = useState<api.DrawingSnapshotSummary[]>([]);
+  const [totalCount, setTotalCount] = useState(0);
+  const [retentionDays, setRetentionDays] = useState<number | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const [previewData, setPreviewData] =
+    useState<api.DrawingSnapshotFull | null>(null);
+  const [restoring, setRestoring] = useState(false);
+  const [confirmRestore, setConfirmRestore] = useState<string | null>(null);
+  const previewRequestSequence = useRef(0);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
+  const [position, setPosition] = useState<{
+    left?: number;
+    right?: number;
+    top: number;
+  }>({
+    right: 12,
+    top: 76,
+  });
+
+  const loadHistory = useCallback(async () => {
+    setLoading(true);
+    try {
+      const data = await api.getDrawingHistory(drawingId, { limit: 100 });
+      setSnapshots(data.snapshots);
+      setTotalCount(data.totalCount);
+      setRetentionDays(
+        typeof data.retentionDays === "number" ? data.retentionDays : null,
+      );
+    } catch {
+      // ignore
+    } finally {
+      setLoading(false);
+    }
+  }, [drawingId]);
+
+  useEffect(() => {
+    previewRequestSequence.current += 1;
+    if (isOpen) {
+      loadHistory();
+      setPreviewId(null);
+      setPreviewData(null);
+      setConfirmRestore(null);
+    } else {
+      // Panel closed — restore current canvas
+      if (previewId) {
+        setPreviewId(null);
+        setPreviewData(null);
+        onPreview(null);
+      }
+    }
+    return () => {
+      previewRequestSequence.current += 1;
+    };
+  }, [isOpen, loadHistory]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const updatePosition = () => {
+      const anchor = anchorRef?.current;
+      if (!anchor) {
+        setPosition({ right: 12, top: 76 });
+        return;
+      }
+      const rect = anchor.getBoundingClientRect();
+      setPosition({
+        left: Math.max(12, Math.min(rect.left, window.innerWidth - 372)),
+        top: rect.bottom + 8,
+      });
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    return () => window.removeEventListener("resize", updatePosition);
+  }, [anchorRef, isOpen]);
+
+  const handlePreview = async (snapshotId: string) => {
+    if (restoring) return;
+    if (previewId === snapshotId) {
+      // Toggle off — restore current canvas
+      previewRequestSequence.current += 1;
+      setPreviewId(null);
+      setPreviewData(null);
+      onPreview(null);
+      return;
+    }
+    const requestSequence = ++previewRequestSequence.current;
+    setPreviewId(snapshotId);
+    try {
+      const data = await api.getDrawingSnapshot(drawingId, snapshotId);
+      if (
+        !isOpenRef.current ||
+        previewRequestSequence.current !== requestSequence
+      ) {
+        return;
+      }
+      setPreviewData(data);
+      onPreview(data);
+    } catch {
+      if (
+        !isOpenRef.current ||
+        previewRequestSequence.current !== requestSequence
+      ) {
+        return;
+      }
+      setPreviewId(null);
+      setPreviewData(null);
+      onPreview(null);
+    }
+  };
+
+  const handleRestore = async (snapshotId: string) => {
+    if (restoring) return;
+    if (confirmRestore !== snapshotId) {
+      setConfirmRestore(snapshotId);
+      return;
+    }
+    setRestoring(true);
+    try {
+      const version = getCurrentVersion();
+      if (version === null) {
+        throw new Error("Drawing is still loading. Please try again.");
+      }
+      await onRestoreSnapshot(snapshotId);
+      onRestore();
+      onClose();
+    } catch {
+      // ignore
+    } finally {
+      setRestoring(false);
+      setConfirmRestore(null);
+    }
+  };
+
+  if (!isOpen) return null;
+
+  return createPortal(
+    <>
+      <div
+        data-testid="history-dismiss-layer"
+        className={clsx(
+          "fixed inset-0 z-[150] bg-transparent",
+          previewData && "pointer-events-none",
+        )}
+        onClick={() => {
+          if (!restoring) onClose();
+        }}
+        aria-hidden="true"
+      />
+      <div
+        className="ui-card fixed z-[160] mt-3 flex max-h-[min(32rem,calc(100vh-5.75rem))] w-[min(360px,calc(100vw-24px))] flex-col overflow-hidden animate-in fade-in slide-in-from-top-3 duration-200"
+        style={position}
+        role="dialog"
+        aria-modal="false"
+        aria-label={t("editor.history.title")}
+      >
+        {/* Header */}
+        <div className="ui-panel-header">
+          <div className="ui-tile bg-indigo-400">
+            <Clock size={17} />
+          </div>
+          <h2 className="ui-panel-title">{t("editor.history.title")}</h2>
+          {totalCount > 0 && <span className="ui-count">{totalCount}</span>}
+          <button
+            onClick={() => {
+              if (!restoring) onClose();
+            }}
+            disabled={restoring}
+            aria-label={t("editor.history.close")}
+            className="ui-ghost-button ml-auto"
+          >
+            <X size={18} />
+          </button>
+        </div>
+
+        {/* Snapshot list */}
+        <div className="custom-scrollbar min-h-0 flex-1 overflow-y-auto">
+          {loading ? (
+            <div className="flex items-center justify-center py-12 text-slate-500 dark:text-neutral-400">
+              <span className="text-sm font-semibold">
+                {t("editor.history.loading")}
+              </span>
+            </div>
+          ) : snapshots.length === 0 ? (
+            <div className="flex flex-col items-center justify-center gap-2 px-4 py-12 text-slate-500 dark:text-neutral-400">
+              <Clock size={32} />
+              <span className="text-sm font-semibold">
+                {t("editor.history.empty")}
+              </span>
+            </div>
+          ) : (
+            <div className="divide-y divide-slate-100 dark:divide-neutral-800">
+              {snapshots.map((snap) => (
+                <div
+                  key={snap.id}
+                  onClick={() => handlePreview(snap.id)}
+                  className={clsx(
+                    "flex min-h-[68px] cursor-pointer select-none items-center justify-between gap-3 px-4 py-3 transition-colors",
+                    previewId === snap.id
+                      ? "bg-indigo-50 dark:bg-indigo-500/15"
+                      : "hover:bg-slate-50 dark:hover:bg-neutral-800",
+                  )}
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-sm font-bold text-slate-900 dark:text-white">
+                        {t("editor.history.version", { version: snap.version })}
+                      </span>
+                      <span className="ui-tag">
+                        {formatTimeAgoShort(snap.createdAt, locale) ??
+                          t("editor.history.justNow")}
+                      </span>
+                    </div>
+                    <div className="mt-1 text-xs font-medium text-slate-500 dark:text-neutral-400">
+                      {formatDateTime(snap.createdAt, locale)}
+                    </div>
+                  </div>
+
+                  <div
+                    className="shrink-0 flex items-center gap-2"
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    {previewId === snap.id ? (
+                      <button
+                        onClick={() => handleRestore(snap.id)}
+                        disabled={restoring}
+                        className={clsx(
+                          "ui-button-sm",
+                          confirmRestore === snap.id
+                            ? "ui-button-warning"
+                            : "ui-button-primary",
+                        )}
+                      >
+                        <RotateCcw size={12} strokeWidth={2.5} />
+                        {confirmRestore === snap.id
+                          ? t("editor.history.confirmRestore")
+                          : restoring
+                            ? t("editor.history.restoring")
+                            : t("editor.history.restore")}
+                      </button>
+                    ) : (
+                      <ChevronDown
+                        size={16}
+                        className="text-slate-400 dark:text-neutral-500"
+                      />
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Footer */}
+        <div className="ui-panel-footer justify-center py-3">
+          <p className="text-center text-xs font-medium text-slate-500 dark:text-neutral-400">
+            {retentionDays === null
+              ? t("editor.history.retentionAutomatic")
+              : t("editor.history.retention", { days: retentionDays })}
+          </p>
+        </div>
+      </div>
+    </>,
+    document.body,
+  );
+};
