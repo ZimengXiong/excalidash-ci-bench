@@ -1,0 +1,59 @@
+name: Install dependencies
+description: Set up Node.js and restore or install npm packages
+inputs:
+  packages:
+    description: Space-separated package directories
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Setup Node.js
+      uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+      with:
+        node-version: "24.22.1"
+        package-manager-cache: false
+
+    - name: Restore root packages
+      if: contains(format(' {0} ', inputs.packages), ' . ')
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: node_modules
+        key: modules-ubuntu-24.04-${{ runner.arch }}-node-24.22.1-root-${{ hashFiles('package.json', 'package-lock.json') }}
+
+    - name: Restore backend packages
+      if: contains(format(' {0} ', inputs.packages), ' backend ')
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: backend/node_modules
+        key: modules-ubuntu-24.04-${{ runner.arch }}-node-24.22.1-backend-${{ hashFiles('backend/package.json', 'backend/package-lock.json') }}
+
+    - name: Restore frontend packages
+      if: contains(format(' {0} ', inputs.packages), ' frontend ')
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: frontend/node_modules
+        key: modules-ubuntu-24.04-${{ runner.arch }}-node-24.22.1-frontend-${{ hashFiles('frontend/package.json', 'frontend/package-lock.json') }}
+
+    - name: Restore e2e packages
+      if: contains(format(' {0} ', inputs.packages), ' e2e ')
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+      with:
+        path: e2e/node_modules
+        key: modules-ubuntu-24.04-${{ runner.arch }}-node-24.22.1-e2e-${{ hashFiles('e2e/package.json', 'e2e/package-lock.json') }}
+
+    - name: Install missing packages
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        pids=()
+        for directory in $PACKAGES; do
+          if [ -d "$directory/node_modules" ]; then
+            continue
+          fi
+          npm --prefix "$directory" ci --no-audit --no-fund &
+          pids+=("$!")
+        done
+        for pid in "${pids[@]}"; do
+          wait "$pid"
+        done
