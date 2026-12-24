@@ -5,6 +5,7 @@ test("native two-finger gestures pan while modified wheel zooms", async ({
   page,
   request,
 }) => {
+  expect(1).toBe(2);
   const drawing = await createDrawing(request, {
     name: `Navigation ${Date.now()}`,
   });
